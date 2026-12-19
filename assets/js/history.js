@@ -266,6 +266,7 @@ editForm.addEventListener('submit', async (e) => {
   try {
     console.log('Starting document update...');
 
+    // 1. Update customer
     const customerUpdate = {
       name: document.getElementById('edit-customer-name').value,
       contact: document.getElementById('edit-customer-contact').value,
@@ -278,11 +279,9 @@ editForm.addEventListener('submit', async (e) => {
       .update(customerUpdate)
       .eq('id', currentEditingDoc.customer_id);
 
-    if (customerError) {
-      console.error('Customer update error:', customerError);
-      throw customerError;
-    }
+    if (customerError) throw customerError;
 
+    // 2. Update invoice
     const selectedStaffId = editStaffContact.value || null;
     const invoiceUpdate = {
       notes: document.getElementById('edit-notes').value,
@@ -294,11 +293,36 @@ editForm.addEventListener('submit', async (e) => {
       .update(invoiceUpdate)
       .eq('id', currentEditingDoc.id);
 
-    if (invoiceError) {
-      console.error('Invoice update error:', invoiceError);
-      throw invoiceError;
+    if (invoiceError) throw invoiceError;
+
+    // 3. Fetch current DB line item IDs so we know what to delete
+    const { data: dbItems, error: fetchError } = await client
+      .from('invoice_items')
+      .select('id')
+      .eq('invoice_id', currentEditingDoc.id);
+
+    if (fetchError) throw fetchError;
+
+    const dbItemIds = dbItems.map(item => item.id);
+
+    // IDs that are still present in the form (existing items)
+    const keptIds = currentEditingDoc.invoice_items
+      .filter(item => item.id)
+      .map(item => item.id);
+
+    // IDs that were removed → delete them
+    const idsToDelete = dbItemIds.filter(id => !keptIds.includes(id));
+
+    if (idsToDelete.length > 0) {
+      const { error: deleteError } = await client
+        .from('invoice_items')
+        .delete()
+        .in('id', idsToDelete);
+
+      if (deleteError) throw deleteError;
     }
 
+    // 4. Update existing items / insert new ones
     for (let i = 0; i < currentEditingDoc.invoice_items.length; i++) {
       const description = editLineItems.querySelector(`.line-description[data-index="${i}"]`).value;
       const qty = parseFloat(editLineItems.querySelector(`.line-qty[data-index="${i}"]`).value) || 0;
@@ -308,12 +332,7 @@ editForm.addEventListener('submit', async (e) => {
       if (currentEditingDoc.invoice_items[i].id) {
         const { error: lineError } = await client
           .from('invoice_items')
-          .update({
-            description,
-            qty,
-            unit_price,
-            line_total
-          })
+          .update({ description, qty, unit_price, line_total })
           .eq('id', currentEditingDoc.invoice_items[i].id);
 
         if (lineError) throw lineError;
@@ -332,6 +351,7 @@ editForm.addEventListener('submit', async (e) => {
       }
     }
 
+    // 5. Recalculate total
     let newTotal = 0;
     for (let i = 0; i < currentEditingDoc.invoice_items.length; i++) {
       const qty = parseFloat(editLineItems.querySelector(`.line-qty[data-index="${i}"]`).value) || 0;
